@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Sistema de Transporte - Ciudad Sorpresa</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+
+<body onload="welcomeAlert(); cargarRutas(); mostrarVehiculos();">
+
+  <header class="site-header">
+    <img src="/assets/logo.png" alt="logo" class="logo">
+    <div class="header-text">
+      <h1>Ciudad Sorpresa — Sistema de Transporte</h1>
+      <p>Rutas rápidas, seguras y confiables.</p>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- BUSCADOR -->
+    <section class="search">
+      <input id="origen" placeholder="Origen (p.ej. Centro)">
+      <input id="destino" placeholder="Destino (p.ej. Aeropuerto)">
+      <button class="btn-primary" onclick="buscarRutas()">Buscar rutas</button>
+    </section>
+
+    <!-- RUTAS -->
+    <section>
+      <h2>🚌 Rutas disponibles</h2>
+      <div id="lista-rutas" class="grid"></div>
+    </section>
+
+    <!-- VEHÍCULOS -->
+    <section>
+      <h2>🚐 Vehículos — Estado en tiempo real</h2>
+      <button onclick="mostrarVehiculos()" class="btn-secondary">🔄 Refrescar estado</button>
+      <div id="vehiculos" class="grid"></div>
+    </section>
+
+    <!-- RESERVAS -->
+    <section>
+      <h2>🎫 Reservar asiento</h2>
+      <form id="formReserva" onsubmit="reservar(event)" class="reserva-form">
+        <input type="number" id="rutaID" placeholder="ID de ruta" required>
+        <input type="text" id="nombre" placeholder="Nombre pasajero" required>
+        <input type="text" id="telefono" placeholder="Teléfono" required>
+        <button type="submit" class="btn-primary">Confirmar Reserva</button>
+      </form>
+    </section>
+
+    <!-- ADMIN -->
+    <section>
+      <h2>🔧 Panel Admin</h2>
+      <div class="admin-buttons">
+        <button onclick="verReservas()" class="btn-secondary">📄 Ver reservas</button>
+        <button onclick="resetDisponibles()" class="btn-warning">⚠️ Reset disponibilidad</button>
+      </div>
+      <div id="admin" class="card"></div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <p>© 2025 Sistema de Transporte — Ciudad Sorpresa · Todos los derechos reservados</p>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
