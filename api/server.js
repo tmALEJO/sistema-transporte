@@ -1,164 +1,146 @@
 import express from "express";
-import sqlite3 from "sqlite3";
-import { open } from "sqlite";
 import cors from "cors";
-import path from "path";
 import bodyParser from "body-parser";
+import { createClient } from "@supabase/supabase-js";
+import path from "path";
 import { fileURLToPath } from "url";
+import dotenv from "dotenv";
 
-// Necesario para __dirname en ES Modules
+dotenv.config();
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-let db;
+// Config Supabase (lee desde variables de entorno)
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_KEY = process.env.SUPABASE_KEY;
 
-// Inicializar BD antes de usarla (Vercel ejecuta frío)
-async function initDB() {
-  if (db) return db;
-
-  db = await open({
-    filename: path.join(__dirname, "../db.sqlite"),
-    driver: sqlite3.Database
-  });
-
-  // Crear tablas
-  await db.exec(`
-  CREATE TABLE IF NOT EXISTS rutas (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    origen TEXT,
-    destino TEXT,
-    descripcion TEXT,
-    precio INTEGER,
-    disponibles INTEGER,
-    imagen TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS reservas (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ruta_id INTEGER,
-    nombre TEXT,
-    telefono TEXT,
-    fecha TEXT,
-    FOREIGN KEY (ruta_id) REFERENCES rutas(id)
-  );
-  `);
-
-  // Semilla si está vacío
-  const c = await db.get("SELECT COUNT(*) AS t FROM rutas");
-  if (c.t === 0) {
-    await db.run(
-      "INSERT INTO rutas (origen,destino,descripcion,precio,disponibles,imagen) VALUES (?,?,?,?,?,?)",
-      "Centro", "Aeropuerto",
-      "Servicio directo al aeropuerto. Parada única.",
-      7000, 10, "/assets/bus1.jpg"
-    );
-    await db.run(
-      "INSERT INTO rutas (origen,destino,descripcion,precio,disponibles,imagen) VALUES (?,?,?,?,?,?)",
-      "Terminal", "Centro",
-      "Ruta desde la terminal principal hacia el centro.",
-      5000, 10, "/assets/bus2.jpg"
-    );
-    await db.run(
-      "INSERT INTO rutas (origen,destino,descripcion,precio,disponibles,imagen) VALUES (?,?,?,?,?,?)",
-      "Centro", "Universidad",
-      "Frecuencia alta en horas pico.",
-      3000, 10, "/assets/bus1.jpg"
-    );
-    await db.run(
-      "INSERT INTO rutas (origen,destino,descripcion,precio,disponibles,imagen) VALUES (?,?,?,?,?,?)",
-      "Hospital", "Centro",
-      "Ruta para personal y visitas al hospital.",
-      4000, 10, "/assets/bus2.jpg"
-    );
-  }
-
-  return db;
+if (!SUPABASE_URL || !SUPABASE_KEY) {
+  console.error("Faltan SUPABASE_URL o SUPABASE_KEY en las variables de entorno.");
 }
+
+// Cliente supabase (server-side)
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  // opcional: config de tiempo de espera etc.
+});
 
 const app = express();
 app.use(cors());
 app.use(bodyParser.json());
 
-// ================================
-// API RUTAS
-// ================================
+// Servir archivos estáticos desde /public (cuando se usa local)
+app.use(express.static(path.join(__dirname, "../public")));
+
+// ========== RUTAS API ==========
 
 // Obtener todas las rutas
 app.get("/api/rutas", async (req, res) => {
-  const db = await initDB();
-  const rutas = await db.all("SELECT * FROM rutas");
-  res.json(rutas);
+  const { data, error } = await supabase.from("rutass").select("*").order("id", { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
 });
 
-// Obtener una sola ruta
+// Obtener una ruta por id
 app.get("/api/rutas/:id", async (req, res) => {
-  const db = await initDB();
-  const ruta = await db.get("SELECT * FROM rutas WHERE id = ?", req.params.id);
-
-  if (!ruta) return res.status(404).json({ error: "Ruta no encontrada" });
-  res.json(ruta);
+  const id = req.params.id;
+  const { data, error } = await supabase.from("rutass").select("*").eq("id", id).limit(1).single();
+  if (error) {
+    if (error.code === "PGRST116") return res.status(404).json({ error: "Ruta no encontrada" });
+    return res.status(500).json({ error: error.message });
+  }
+  res.json(data);
 });
 
-// ================================
-// RESERVAS
-// ================================
-
+// Reservar asiento
 app.post("/api/reservar", async (req, res) => {
   try {
     const { rutaID, nombre, telefono } = req.body;
-    const db = await initDB();
+    if (!rutaID || !nombre || !telefono) return res.status(400).json({ error: "Datos incompletos" });
 
-    if (!rutaID || !nombre || !telefono)
-      return res.status(400).json({ error: "Datos incompletos" });
+    // Leer la ruta
+    const { data: ruta, error: errRuta } = await supabase.from("rutass").select("*").eq("id", rutaID).limit(1).single();
+    if (errRuta || !ruta) return res.status(404).json({ error: "Ruta no existe" });
 
-    const ruta = await db.get("SELECT * FROM rutas WHERE id = ?", rutaID);
-    if (!ruta) return res.status(404).json({ error: "Ruta no existe" });
+    if (ruta.disponibles <= 0) return res.status(400).json({ error: "No quedan asientos disponibles" });
 
-    if (ruta.disponibles <= 0)
-      return res.status(400).json({ error: "No quedan asientos disponibles" });
+    // Insertar reserva
+    const { error: errInsert } = await supabase.from("reservas").insert([
+      { ruta_id: rutaID, nombre, telefono }
+    ]);
 
-    await db.run("BEGIN");
-    await db.run(
-      "INSERT INTO reservas (ruta_id,nombre,telefono,fecha) VALUES (?,?,?,datetime('now'))",
-      rutaID, nombre, telefono
-    );
-    await db.run(
-      "UPDATE rutas SET disponibles = disponibles - 1 WHERE id = ?",
-      rutaID
-    );
-    await db.run("COMMIT");
+    if (errInsert) return res.status(500).json({ error: errInsert.message });
+
+    // Actualizar disponibles (resta 1)
+    const { error: errUpd } = await supabase.from("rutass")
+      .update({ disponibles: ruta.disponibles - 1 })
+      .eq("id", rutaID);
+
+    if (errUpd) {
+      // intentar borrar la reserva si la actualización falla sería ideal
+      return res.status(500).json({ error: errUpd.message });
+    }
 
     res.json({ ok: true, mensaje: "Reserva realizada con éxito" });
 
   } catch (err) {
-    const db = await initDB();
-    await db.run("ROLLBACK");
     console.error(err);
     res.status(500).json({ error: "Error en el servidor" });
   }
 });
 
-// Obtener reservas
+// Obtener reservas (admin) - ACTUALIZADO para rutass
 app.get("/api/reservas", async (req, res) => {
-  const db = await initDB();
-  const rows = await db.all(`
-    SELECT r.id, r.ruta_id, r.nombre, r.telefono, r.fecha,
-           ru.origen, ru.destino
-    FROM reservas r
-    JOIN rutas ru ON ru.id = r.ruta_id
-    ORDER BY r.fecha DESC
-  `);
-  res.json(rows);
+  try {
+    // Primero obtenemos todas las reservas
+    const { data: reservas, error: errorReservas } = await supabase
+      .from("reservas")
+      .select("*")
+      .order("fecha", { ascending: false });
+
+    if (errorReservas) return res.status(500).json({ error: errorReservas.message });
+
+    // Obtenemos los IDs de rutas únicos
+    const rutaIds = [...new Set(reservas.map(r => r.ruta_id))];
+    
+    // Obtenemos las rutas correspondientes
+    const { data: rutas, error: errorRutas } = await supabase
+      .from("rutass")
+      .select("id, origen, destino")
+      .in("id", rutaIds);
+
+    if (errorRutas) return res.status(500).json({ error: errorRutas.message });
+
+    // Creamos un mapa de rutas para fácil acceso
+    const rutasMap = {};
+    rutas.forEach(ruta => {
+      rutasMap[ruta.id] = ruta;
+    });
+
+    // Combinamos reservas con información de rutas
+    const reservasConRutas = reservas.map(reserva => ({
+      ...reserva,
+      origen: rutasMap[reserva.ruta_id]?.origen || 'Desconocido',
+      destino: rutasMap[reserva.ruta_id]?.destino || 'Desconocido'
+    }));
+
+    res.json(reservasConRutas);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Error en el servidor" });
+  }
 });
 
-// Reset asientos
+// Resetear asientos
 app.post("/api/admin/reset", async (req, res) => {
-  const db = await initDB();
-  await db.run("UPDATE rutas SET disponibles = 10");
+  const { error } = await supabase.from("rutass").update({ disponibles: 10 }).neq("id", -1); // updates all rows
+  if (error) return res.status(500).json({ error: error.message });
   res.json({ ok: true, mensaje: "Disponibilidades reseteadas a 10" });
 });
 
-// ================================
-// EXPORTAR PARA VERCEL (IMPORTANTE)
-// ================================
+// Servir index (para local)
+app.get("/", (req, res) => {
+  res.sendFile(path.join(__dirname, "../public/index.html"));
+});
+
+// Exportar app (vercel) o arrancar local si se ejecuta directamente
 export default app;
